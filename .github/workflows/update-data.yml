@@ -2,13 +2,13 @@ name: Update fear & greed data
 
 on:
   schedule:
-    # 23:00 UTC Monday-Friday (after US market close).
-    - cron: "0 23 * * 1-5"
+    # Singapore 07:17 and 11:17 after each Monday-Friday US session.
+    - cron: "17 23 * * 1-5"
+    - cron: "17 3 * * 2-6"
   workflow_dispatch: {}
 
 permissions:
   contents: write
-  issues: write  # for the on-failure issue opener below
 
 concurrency:
   group: update-data
@@ -17,69 +17,101 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    env:
-      CNN_FETCH_USER_AGENT: ${{ vars.CNN_FETCH_USER_AGENT }}
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
-
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
         with:
           python-version: "3.12"
-
       - name: Install dependencies
         run: uv sync --locked --no-default-groups
-
       - name: Fetch CNN data
         run: uv run --no-sync python scripts/fetch_cnn.py
-
       - name: Rebuild combined CSV
         run: uv run --no-sync python scripts/build_combined.py
-
-      - name: Commit changes
+      - name: Validate completed session and provenance
         run: |
-          git config user.name  "github-actions[bot]"
+          uv run --no-sync python - <<'PY'
+          import csv, hashlib, json, math, os, re
+          from datetime import datetime, time, timedelta, timezone
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+          import requests
+
+          class Tables(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.tables, self.rows, self.row, self.cell = [], None, None, None
+              def handle_starttag(self, tag, attrs):
+                  if tag == 'table': self.rows = []
+                  elif tag == 'tr' and self.rows is not None: self.row = []
+                  elif tag in ('td', 'th') and self.row is not None: self.cell = []
+              def handle_data(self, data):
+                  if self.cell is not None: self.cell.append(data)
+              def handle_endtag(self, tag):
+                  if tag in ('td', 'th') and self.cell is not None:
+                      self.row.append(' '.join(' '.join(self.cell).split()))
+                      self.cell = None
+                  elif tag == 'tr' and self.row is not None:
+                      self.rows.append(self.row)
+                      self.row = None
+                  elif tag == 'table' and self.rows is not None:
+                      self.tables.append(self.rows)
+                      self.rows = None
+
+          now = datetime.now(timezone.utc)
+          ny = now.astimezone(ZoneInfo('America/New_York'))
+          response = requests.get('https://www.nyse.com/markets/hours-calendars', timeout=30)
+          response.raise_for_status()
+          parser = Tables()
+          parser.feed(response.text)
+          holidays = {}
+          for rows in parser.tables:
+              if not rows: continue
+              years = {i: int(h) for i, h in enumerate(rows[0]) if re.fullmatch(r'20\d{2}', h)}
+              if ny.year not in years.values(): continue
+              for i, year in years.items():
+                  holidays[year] = set()
+                  for row in rows[1:]:
+                      assert len(row) > i, 'NYSE calendar layout changed'
+                      match = re.search(r'([A-Z][a-z]+) (\d{1,2})', row[i])
+                      if match:
+                          holidays[year].add(datetime.strptime(f'{year} {match[1]} {match[2]}', '%Y %B %d').date())
+              break
+          assert len(holidays.get(ny.year, set())) >= 9, 'Official holiday calendar unavailable'
+          completed = ny.date() if ny.time() >= time(16) else ny.date() - timedelta(days=1)
+          while True:
+              assert completed.year in holidays, 'Required calendar year unavailable'
+              if completed.weekday() < 5 and completed not in holidays[completed.year]: break
+              completed -= timedelta(days=1)
+
+          rows = list(csv.DictReader(Path('fear-greed.csv').open()))
+          dates = [row['Date'] for row in rows]
+          assert dates == sorted(set(dates)), 'CSV dates must be sorted and unique'
+          assert dates[0] == '2011-01-03', 'Frozen archive is missing'
+          assert all(math.isfinite(float(row['Fear Greed'])) and 0 <= float(row['Fear Greed']) <= 100 for row in rows), 'Invalid FG score'
+          assert completed.isoformat() in dates, f'Latest completed session FG is missing: {completed}'
+          assert dates[-1] <= now.date().isoformat(), 'Future-dated FG data'
+          metadata = {
+              'source': 'CNN via self-managed GitHub Actions',
+              'source_url': 'https://production.dataviz.cnn.io/index/fearandgreed/graphdata/2021-02-01',
+              'checked_at_utc': now.isoformat(), 'latest_completed_session': completed.isoformat(),
+              'archive_latest_date': dates[-1], 'rows': len(rows),
+              'sha256': hashlib.sha256(Path('fear-greed.csv').read_bytes()).hexdigest(),
+              'run_url': f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
+          }
+          Path('fg-source-metadata.json').write_text(json.dumps(metadata, indent=2) + '\n')
+          print(json.dumps(metadata, indent=2))
+          PY
+      - name: Publish validated data
+        run: |
+          git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git diff --quiet -- fear-greed.csv datasets/cnn_fear_greed.csv; then
-            echo "No CSV data changes; skipping commit."
+          git add fear-greed.csv datasets/cnn_fear_greed.csv json/cnn_output.json fg-source-metadata.json
+          if git diff --cached --quiet; then
+            echo "No validated data changes."
             exit 0
           fi
-          git add fear-greed.csv datasets/cnn_fear_greed.csv json/cnn_output.json
-          git commit -m "data: refresh CNN fear & greed ($(date -u +%Y-%m-%d))"
+          git commit -m "data: refresh validated CNN fear & greed ($(date -u +%Y-%m-%d))"
           git push
-
-      - name: Open issue on failure
-        if: failure()
-        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea  # v7.0.1
-        with:
-          script: |
-            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const today = new Date().toISOString().slice(0, 10);
-            const title = `Data refresh failed (${today})`;
-            // Dedupe: don't pile on if today's failure already opened one.
-            const existing = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              labels: 'refresh-failure',
-              per_page: 5,
-            });
-            if (existing.data.some(i => i.title === title)) {
-              core.info('Issue already exists for today; skipping create.');
-              return;
-            }
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title,
-              body: [
-                `The scheduled refresh workflow failed on ${today}.`,
-                ``,
-                `**Run:** ${runUrl}`,
-                ``,
-                `Common causes:`,
-                `- CNN changed bot detection (returns 418 / 403) — try rotating the User-Agent in \`scripts/fetch_cnn.py\` (override via \`CNN_FETCH_USER_AGENT\` env var).`,
-                `- Endpoint shape change (\`fear_and_greed_historical.data\` missing).`,
-                `- Staleness check fired (last date > 7 days old).`,
-              ].join('\n'),
-              labels: ['refresh-failure'],
-            });
