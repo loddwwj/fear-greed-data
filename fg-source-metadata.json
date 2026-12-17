@@ -1,10 +1,10 @@
 {
   "source": "CNN via self-managed GitHub Actions",
   "source_url": "https://production.dataviz.cnn.io/index/fearandgreed/graphdata/2021-02-01",
-  "checked_at_utc": "2026-12-16T14:28:00.996185+00:00",
-  "latest_completed_session": "2026-12-15",
+  "checked_at_utc": "2026-12-17T03:17:37.656815+00:00",
+  "latest_completed_session": "2026-12-16",
   "archive_latest_date": "2026-12-16",
   "rows": 3991,
-  "sha256": "8beac9f86aa2c3ee93a9820d023e48cb6e4e8f95106490370953ce1340b4a8f1",
-  "run_url": "https://github.com/loddwwj/fear-greed-data/actions/runs/49819851528"
+  "sha256": "00e6ef9669d6ffb8077b24db08fd5aae92176a019990a5ab6862b5989d81747f",
+  "run_url": "https://github.com/loddwwj/fear-greed-data/actions/runs/49966354827"
 }
