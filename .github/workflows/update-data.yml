@@ -62,15 +62,20 @@ jobs:
 
           now = datetime.now(timezone.utc)
           ny = now.astimezone(ZoneInfo('America/New_York'))
-          response = requests.get('https://www.nyse.com/markets/hours-calendars', timeout=30)
-          response.raise_for_status()
+          calendar_info = {'mode': 'live', 'source_url': 'https://www.nyse.com/markets/hours-calendars'}
           parser = Tables()
-          parser.feed(response.text)
+          try:
+              response = requests.get(calendar_info['source_url'], timeout=30)
+              calendar_info['live_http_status'] = response.status_code
+              response.raise_for_status()
+              parser.feed(response.text)
+              calendar_info['source_sha256'] = hashlib.sha256(response.content).hexdigest()
+          except requests.RequestException as error:
+              calendar_info['live_error'] = type(error).__name__
           holidays = {}
           for rows in parser.tables:
               if not rows: continue
               years = {i: int(h) for i, h in enumerate(rows[0]) if re.fullmatch(r'20\d{2}', h)}
-              if ny.year not in years.values(): continue
               for i, year in years.items():
                   holidays[year] = set()
                   for row in rows[1:]:
@@ -78,11 +83,23 @@ jobs:
                       match = re.search(r'([A-Z][a-z]+) (\d{1,2})', row[i])
                       if match:
                           holidays[year].add(datetime.strptime(f'{year} {match[1]} {match[2]}', '%Y %B %d').date())
-              break
-          assert len(holidays.get(ny.year, set())) >= 9, 'Official holiday calendar unavailable'
+          def ensure_calendar_year(year):
+              if len(holidays.get(year, set())) >= 9:
+                  return
+              # Resolve each required year, including the previous year across New Year's Day.
+              snapshot = json.loads('{"source_url":"https://www.nyse.com/markets/hours-calendars","verified_at_utc":"2026-12-22T02:10:08.647270+00:00","valid_until_utc":"2027-01-22T00:00:00+00:00","source_sha256":"ef96db5e183821fd6072b02e215b63727c43daffb0601d0b106a108984e007a1","holidays":{"2026":["2026-01-01","2026-01-19","2026-02-16","2026-04-03","2026-05-25","2026-06-19","2026-07-03","2026-09-07","2026-11-26","2026-12-25"],"2027":["2027-01-01","2027-01-18","2027-02-15","2027-03-26","2027-05-31","2027-06-18","2027-07-05","2027-09-06","2027-11-25","2027-12-24"],"2028":["2028-01-17","2028-02-21","2028-04-14","2028-05-29","2028-06-19","2028-07-04","2028-09-04","2028-11-23","2028-12-25"]}}')
+              assert datetime.fromisoformat(snapshot['verified_at_utc']) <= now < datetime.fromisoformat(snapshot['valid_until_utc']), 'Official calendar snapshot expired; refresh it before publishing'
+              dates = {datetime.strptime(day, '%Y-%m-%d').date() for day in snapshot['holidays'].get(str(year), [])}
+              assert len(dates) >= 9 and all(day.year == year for day in dates), 'Required calendar year unavailable'
+              holidays[year] = dates
+              calendar_info['snapshot'] = {key: value for key, value in snapshot.items() if key != 'holidays'}
+              calendar_info.setdefault('archived_years', []).append(year)
+              calendar_info['mode'] = 'live_plus_verified_snapshot'
+
+          ensure_calendar_year(ny.year)
           completed = ny.date() if ny.time() >= time(16) else ny.date() - timedelta(days=1)
           while True:
-              assert completed.year in holidays, 'Required calendar year unavailable'
+              ensure_calendar_year(completed.year)
               if completed.weekday() < 5 and completed not in holidays[completed.year]: break
               completed -= timedelta(days=1)
 
@@ -98,6 +115,7 @@ jobs:
               'source_url': 'https://production.dataviz.cnn.io/index/fearandgreed/graphdata/2021-02-01',
               'checked_at_utc': now.isoformat(), 'latest_completed_session': completed.isoformat(),
               'archive_latest_date': dates[-1], 'rows': len(rows),
+              'calendar': calendar_info,
               'sha256': hashlib.sha256(Path('fear-greed.csv').read_bytes()).hexdigest(),
               'run_url': f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
           }
