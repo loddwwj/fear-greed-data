@@ -1,7 +1,7 @@
 {
   "source": "CNN via self-managed GitHub Actions",
   "source_url": "https://production.dataviz.cnn.io/index/fearandgreed/graphdata/2021-02-01",
-  "checked_at_utc": "2027-01-01T11:10:42.050892+00:00",
+  "checked_at_utc": "2027-01-02T03:31:20.551785+00:00",
   "latest_completed_session": "2026-12-31",
   "archive_latest_date": "2027-01-01",
   "rows": 4002,
@@ -9,7 +9,7 @@
     "mode": "live_plus_verified_snapshot",
     "source_url": "https://www.nyse.com/markets/hours-calendars",
     "live_http_status": 200,
-    "source_sha256": "22eb5598ed8c89f81c5a2e2f069ec0d1be22e99b4f2b611653fad62a7d914f87",
+    "source_sha256": "beef8f5631e481f5f3d2cfdedf68e56baeaa74943779e636df3be7a285463120",
     "snapshot": {
       "source_url": "https://www.nyse.com/markets/hours-calendars",
       "verified_at_utc": "2026-12-22T02:10:08.647270+00:00",
@@ -21,5 +21,5 @@
     ]
   },
   "sha256": "be1c3c04587b239614ead997e4832c4669b4aefbf32fa8602a65241447d8b6f1",
-  "run_url": "https://github.com/loddwwj/fear-greed-data/actions/runs/53130117573"
+  "run_url": "https://github.com/loddwwj/fear-greed-data/actions/runs/53242409873"
 }
